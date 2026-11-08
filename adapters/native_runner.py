@@ -118,6 +118,24 @@ def run(kind, data):
                 if os.path.exists(tmp):
                     os.unlink(tmp)
 
+        # The wake includes earlier Room lines. Attribute this turn only to
+        # its triggering sequence, or to an explicitly supplied pilot task.
+        active_task = task_id
+        if kind == 'codex' and not active_task and delivery is not None:
+            for message in data.get('messages', []):
+                if not isinstance(message, dict) or message.get('sequence') != delivery:
+                    continue
+                ids = set(re.findall(r'\bTASK-[A-Za-z0-9-]{1,100}\b', str(message.get('content', ''))))
+                if len(ids) == 1:
+                    active_task = ids.pop()
+        task_run = None
+        if kind == 'codex' and active_task:
+            task_run = {
+                'status': 'running', 'delivery': delivery, 'started_at': time.time(),
+                'heartbeat_at': time.time(), 'last_event_at': None,
+            }
+            record.setdefault('task_runs', {})[active_task] = task_run
+
         record.update(status='starting', delivery=delivery)
         if task_id:
             record.update(task_id=task_id, project_id=data.get('project_id'), task_title=data.get('task_title'))
@@ -153,6 +171,9 @@ def run(kind, data):
                     while selector.get_map():
                         if time.monotonic() - start > timeout:
                             raise TimeoutError('Native harness timed out; session ID retained for recovery')
+                        if task_run and time.time() - task_run['heartbeat_at'] >= 5:
+                            task_run['heartbeat_at'] = time.time()
+                            save()
                         for ready, _ in selector.select(.2):
                             chunk = os.read(ready.fileobj.fileno(), 65536)
                             if not chunk:
@@ -170,6 +191,8 @@ def run(kind, data):
                                     continue
                                 if not isinstance(event, dict):
                                     continue
+                                if task_run:
+                                    task_run['last_event_at'] = time.time()
                                 sid, text, error = event_values(kind, event)
                                 completed = completed or event.get('type') == {
                                     'codex': 'turn.completed', 'claude': 'result', 'deepseek-harness': 'final'
@@ -185,6 +208,10 @@ def run(kind, data):
                 child.wait(timeout=max(.1, timeout - (time.monotonic() - start)))
                 if child.returncode or failed or not completed or not reply or not record['native_session_id']:
                     raise RuntimeError(f'Native harness did not complete successfully (exit {child.returncode}); verify login/network/provider')
+            if task_run:
+                task_run.update(status='awaiting_review', finished_at=time.time())
+                if delivery is not None and not task_id and reply.strip() != '(no reply)':
+                    reply = f'[{active_task}] Codex 执行轮次已结束，待复核。\n\n{reply}'
             record.update(status='completed', reply=reply)
             save()
             return reply
@@ -195,6 +222,8 @@ def run(kind, data):
             if child is not None and child.poll() is None:
                 os.killpg(child.pid, signal.SIGKILL)
                 child.wait()
+            if task_run:
+                task_run.update(status='blocked', finished_at=time.time(), reason=record['failure_kind'])
             record['status'] = 'failed'
             save()
             raise

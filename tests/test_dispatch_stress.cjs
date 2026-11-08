@@ -1,6 +1,6 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {mkdtempSync,writeFileSync,readFileSync,rmSync,existsSync}=require('node:fs');
+const {mkdtempSync,writeFileSync,readFileSync,rmSync,existsSync,mkdirSync}=require('node:fs');
 const {tmpdir}=require('node:os');
 const {join,resolve}=require('node:path');
 const {spawn}=require('node:child_process');
@@ -14,7 +14,7 @@ async function fixture(){
  const stub=join(dir,'stub.cjs'),calls=join(dir,'calls.jsonl');
  writeFileSync(stub,`const fs=require('node:fs');const args=process.argv.slice(2);fs.appendFileSync(process.env.TEST_CALLS,JSON.stringify(args)+'\\n');if(args[1]==='hang-after-record'){setInterval(()=>{},1000);return;}const t=args[0]==='say'?180:5;setTimeout(()=>{if(args[1]==='fail-after-record')process.exit(2);console.log(JSON.stringify({ok:true,args,message:{id:'synthetic-message'}}));},t);`);
  let child,output='';
- const env={...process.env,MCP_PORT:String(port),MCP_AUTH_TOKEN:token,SHAREDNET_BIN:stub,SHAREDNET_CWD:dir,SHAREDNET_SEAT:'i_TestBrain',XDG_CONFIG_HOME:join(dir,'config'),XDG_STATE_HOME:join(dir,'state'),TEST_CALLS:calls,MCP_DELIVERY_DB:join(dir,'delivery.sqlite3')};
+ const env={...process.env,MCP_PORT:String(port),MCP_AUTH_TOKEN:token,SHAREDNET_BIN:stub,SHAREDNET_CWD:dir,SHAREDNET_SEAT:'i_TestBrain',XDG_CONFIG_HOME:join(dir,'config'),XDG_STATE_HOME:join(dir,'state'),MY_AGENTS_INSTANCE:'test-instance',MY_AGENTS_STATE:dir,NATIVE_SESSION_STATE:join(dir,'sessions'),TEST_CALLS:calls,MCP_DELIVERY_DB:join(dir,'delivery.sqlite3')};
  delete env.MCP_PUBLIC_URL; delete env.MCP_OAUTH_STATE;
  const origin=`http://127.0.0.1:${port}`;
  const start=async()=>{
@@ -123,4 +123,41 @@ test('a hung CLI times out, stays deduplicated, and leaves the service usable', 
   assert.ok(!(await f.rpc('room_read')).data.result.isError);
   assert.equal(f.count(),2);
  }finally{await f.close();}
+});
+
+test('authenticated task status reports current turns, rejects cross-Room records and detects lost heartbeat', async () => {
+ const f = await fixture();
+ try {
+  const sessions = join(f.dir, 'sessions');
+  mkdirSync(sessions);
+  writeFileSync(join(f.dir, 'runtime.json'), JSON.stringify({
+   instance: 'test-instance', rid: 'test-room', seats: {brain: 'i_TestBrain', codex: 'i_TestCodex'},
+  }));
+  const args = {task_id: 'TASK-STOCK-1'};
+  const query = async () => JSON.parse((await f.rpc('task_status', args)).data.result.content[0].text);
+  const now = Date.now() / 1000;
+  const record = {
+   agent: 'codex', room_id: 'test-room', member_id: 'i_TestCodex', native_session_id: 'original-session',
+   reply: 'private transcript', task_runs: {[args.task_id]: {status: 'running', started_at: now, heartbeat_at: now}},
+  };
+  const save = (value, name = 'a') => writeFileSync(join(sessions, name.repeat(64) + '.json'), JSON.stringify(value));
+  save({...record, room_id: 'another-room'}, 'b');
+  assert.equal((await query()).status, 'unknown');
+  save(record);
+  assert.equal((await query()).status, 'running');
+  assert.equal((await query()).reply, undefined);
+  record.task_runs[args.task_id].heartbeat_at = now - 25;
+  save(record);
+  assert.equal((await query()).reason, 'heartbeat_lost');
+  record.task_runs[args.task_id].status = 'blocked';
+  save(record);
+  assert.equal((await query()).status, 'blocked');
+  record.task_runs[args.task_id].status = 'awaiting_review';
+  save(record);
+  await f.stop(); await f.start();
+  assert.equal((await query()).status, 'awaiting_review');
+  assert.equal((await query()).native_session_id, 'original-session');
+  assert.equal((await f.rpc('task_status', args, {headers: {Authorization: ''}})).status, 401);
+  assert.equal(f.count(), 0);
+ } finally { await f.close(); }
 });

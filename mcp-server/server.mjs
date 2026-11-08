@@ -1,5 +1,6 @@
 import express from 'express';
 import { createOAuth } from './oauth.mjs';
+import { readTaskStatus, taskIdPattern } from './task-status.mjs';
 import { createDeliveryLedger } from './delivery.mjs';
 import { homedir } from 'node:os';
 import { timingSafeEqual } from 'node:crypto';
@@ -31,7 +32,14 @@ const seatSchema = { type: 'string', minLength: 1, description: 'SharedNet seat 
 const ledger = createDeliveryLedger(env.MCP_DELIVERY_DB || resolve(project, '.state/mcp-delivery.sqlite3'));
 const tools = [
   {
-    name: 'room_say', description: 'Send one Room message. Use exact @codex or @claude mentions to assign tasks. Generate a unique request_id per intended message and reuse it for retries, including after a disconnect. If outcome is uncertain, read the Room; never retry with a new ID.',
+    name: 'task_status',
+    description: 'Check the latest tracked Codex turn by exact TASK ID. running means the adapter is alive; blocked means execution failed or timed out; awaiting_review means the turn returned and needs review; unknown means no current evidence or the heartbeat stopped. Timestamps are Unix seconds. Use room_read for the actual result.',
+    inputSchema: { type: 'object', properties: { task_id: { type: 'string', pattern: taskIdPattern } }, required: ['task_id'], additionalProperties: false },
+    securitySchemes: [{ type: 'oauth2', scopes: ['room'] }],
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'room_say', description: 'Send one Room message. Use exact @codex or @claude mentions to assign tasks. Include one stable TASK-… identifier in a Codex assignment so task_status can find it. Generate a unique request_id per intended message and reuse it for retries, including after a disconnect. If outcome is uncertain, read the Room; never retry with a new ID.',
     inputSchema: { type: 'object', properties: { message: { type: 'string', minLength: 1, maxLength: 65536 }, seat: seatSchema, request_id: { type: 'string', minLength: 8, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$', description: 'Unique ID for this intended message (UUID recommended). Reuse exactly the same ID and message on retry.' } }, required: ['message', 'request_id'], additionalProperties: false },
     securitySchemes: [{ type: 'oauth2', scopes: ['room'] }],
     annotations: { readOnlyHint: false, idempotentHint: true, openWorldHint: true },
@@ -75,6 +83,16 @@ function makeServer() {
     try {
       const args = params.arguments ?? {};
       if (!tools.some((tool) => tool.name === params.name)) throw new Error(`Unknown tool: ${params.name}`);
+      if (params.name === 'task_status') {
+        if (Object.keys(args).some(key => key !== 'task_id')) throw new Error('Unexpected argument');
+        const status = readTaskStatus(args.task_id, {
+          manifestPath: resolve(env.MY_AGENTS_STATE || resolve(project, '.state/managed'), 'runtime.json'),
+          sessionRoot: env.NATIVE_SESSION_STATE || resolve(project, '.state/native-sessions'),
+          instance: env.MY_AGENTS_INSTANCE,
+          brain: env.SHAREDNET_SEAT,
+        });
+        return { content: [{ type: 'text', text: JSON.stringify(status) }] };
+      }
       const keys = params.name === 'room_say' ? ['message', 'seat', 'request_id'] : ['count', 'seat'];
       if (Object.keys(args).some((key) => !keys.includes(key))) throw new Error('Unexpected argument');
       const seat = args.seat ?? env.SHAREDNET_SEAT;

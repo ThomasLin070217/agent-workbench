@@ -129,7 +129,7 @@ class Integration(unittest.TestCase):
                     self.assertEqual(len(set(again['seats'].values())), 3)
                     init = rpc('initialize', {'protocolVersion': '2025-03-26', 'capabilities': {}, 'clientInfo': {'name': 'smoke', 'version': '1'}})
                     self.assertIn('result', init)
-                    self.assertEqual(len(rpc('tools/list')['result']['tools']), 2)
+                    self.assertEqual({tool['name'] for tool in rpc('tools/list')['result']['tools']}, {'room_read', 'room_say', 'task_status'})
                     say = rpc('tools/call', {'name': 'room_say', 'arguments': {'message': 'smoke: no worker mention', 'request_id': 'integration-smoke-0001'}})
                     self.assertNotIn('isError', say['result'])
                     read = rpc('tools/call', {'name': 'room_read', 'arguments': {}})

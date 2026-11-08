@@ -32,10 +32,11 @@ print(json.dumps({'type':'turn.completed'}))
             env = dict(PATH=tmp + ':' + os.environ['PATH'], CALLS=str(root/'calls'),
                        NATIVE_SESSION_STATE=str(root/'state'), AGENT_WORKDIR=tmp)
             data = dict(room_id='room', member_id='seat', through=1, prompt='remember',
-                        messages=[{'content':'[TASK-20261105-UI01] remember'}])
+                        messages=[{'sequence': 1, 'content':'[TASK-20261105-UI01] remember'}])
             with patch.dict(os.environ, env):
-                self.assertEqual(native.run('codex', data), 'remembered')
-                self.assertEqual(native.run('codex', data), 'remembered')
+                report = native.run('codex', data)
+                self.assertEqual(report, '[TASK-20261105-UI01] Codex 执行轮次已结束，待复核。\n\nremembered')
+                self.assertEqual(native.run('codex', data), report)
                 self.assertEqual(len((root/'calls').read_text().splitlines()), 1)
                 self.assertEqual(native.run('codex', dict(data, through=2)), 'remembered')
                 calls = [json.loads(x) for x in (root/'calls').read_text().splitlines()]
@@ -45,13 +46,17 @@ print(json.dumps({'type':'turn.completed'}))
                 with self.assertRaisesRegex(RuntimeError, 'Stale'):
                     native.run('codex', data)
                 with self.assertRaises(RuntimeError):
-                    native.run('codex', dict(data, through=3, prompt='fail'))
+                    native.run('codex', dict(data, through=3, prompt='fail', messages=[{'sequence': 3, 'content': '@codex TASK-FAILED'}]))
                 record = json.loads(next((root/'state').glob('*.json')).read_text())
                 self.assertEqual(record['native_session_id'], 'native-123')
                 self.assertEqual(record['status'], 'failed')
-                self.assertEqual(record['tasks'], ['TASK-20261105-UI01'])
+                self.assertEqual(record['tasks'], ['TASK-20261105-UI01', 'TASK-FAILED'])
+                self.assertEqual(record['task_runs']['TASK-FAILED']['status'], 'blocked')
+                self.assertEqual(record['task_runs']['TASK-20261105-UI01']['status'], 'awaiting_review')
+                self.assertEqual(record['task_runs']['TASK-20261105-UI01']['delivery'], 1)
+
                 with self.assertRaisesRegex(RuntimeError, 'uncertain'):
-                    native.run('codex', dict(data, through=3, prompt='fail'))
+                    native.run('codex', dict(data, through=3, prompt='fail', messages=[{'sequence': 3, 'content': '@codex TASK-FAILED'}]))
                 self.assertEqual(len((root/'calls').read_text().splitlines()), 3)
                 native.run('codex', dict(data, member_id='another'))
                 self.assertEqual(len(list((root/'state').glob('*.json'))), 2)

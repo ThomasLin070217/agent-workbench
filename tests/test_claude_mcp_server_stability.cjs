@@ -183,7 +183,7 @@ test('CLI failures surface as tool errors with the API key redacted', async () =
     assert.ok(!text.includes('sk-review-secret'), 'secret must be redacted: ' + text);
     assert.match(text, /uncertain/);
     const list = await listTools(s.port);
-    assert.equal(list.result.tools.length, 2, 'server stays usable after a failed CLI run');
+    assert.equal(list.result.tools.length, 3, 'server stays usable after a failed CLI run');
   } finally { await s.stop(); }
 });
 
@@ -213,7 +213,7 @@ test('client disconnect does not cancel delivery; a retried request returns the 
     const probes = readCalls(s).filter(c => c.msg.includes('duplicate-probe'));
     assert.equal(probes.length, 1, 'same request_id must not produce a second delivery after disconnect');
     const list = await listTools(s.port);
-    assert.equal(list.result.tools.length, 2, 'server healthy after disconnect');
+    assert.equal(list.result.tools.length, 3, 'server healthy after disconnect');
     assert.equal(s.child.exitCode, null, 'server must not crash on client disconnect');
   } finally { await s.stop(); }
 });
@@ -246,7 +246,7 @@ test('duplicate Authorization headers cannot wedge or crash the server', async (
     assert.equal(status, 401, 'mismatched first credential must not pass auth: got ' + status);
     assert.equal(s.child.exitCode, null, 'server process must survive');
     const good = await listTools(s.port);
-    assert.equal(good.result.tools.length, 2, 'normal requests still work afterwards');
+    assert.equal(good.result.tools.length, 3, 'normal requests still work afterwards');
   } finally { await s.stop(); }
 });
 
