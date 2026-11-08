@@ -83,7 +83,7 @@ class Integration(unittest.TestCase):
     def test_real_sharednet_mcp_lifecycle(self):
         with tempfile.TemporaryDirectory(prefix='my-agents-integration-') as tmp:
             sp, mp = port(), port()
-            with patch.dict(os.environ, MY_AGENTS_STATE=tmp, PORT=str(sp), MCP_PORT=str(mp), START_NGROK='0', MCP_AUTH_TOKEN='integration-only-token-0123456789abcdef', WORKERS='codex,claude'):
+            with patch.dict(os.environ, MY_AGENTS_STATE=tmp, PORT=str(sp), MCP_PORT=str(mp), START_NGROK='0', MCP_AUTH_TOKEN='integration-only-token-0123456789abcdef', MCP_DELIVERY_DB=str(Path(tmp)/'delivery.sqlite3'), WORKERS='codex,claude'):
                 spec = importlib.util.spec_from_file_location('runtime_test', PROJECT / 'runtime.py')
                 runtime = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(runtime)
@@ -130,7 +130,7 @@ class Integration(unittest.TestCase):
                     init = rpc('initialize', {'protocolVersion': '2025-03-26', 'capabilities': {}, 'clientInfo': {'name': 'smoke', 'version': '1'}})
                     self.assertIn('result', init)
                     self.assertEqual(len(rpc('tools/list')['result']['tools']), 2)
-                    say = rpc('tools/call', {'name': 'room_say', 'arguments': {'message': 'smoke: no worker mention'}})
+                    say = rpc('tools/call', {'name': 'room_say', 'arguments': {'message': 'smoke: no worker mention', 'request_id': 'integration-smoke-0001'}})
                     self.assertNotIn('isError', say['result'])
                     read = rpc('tools/call', {'name': 'room_read', 'arguments': {}})
                     messages = json.loads(read['result']['content'][0]['text'])['items']

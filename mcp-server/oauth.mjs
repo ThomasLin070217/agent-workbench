@@ -31,7 +31,7 @@ export function createOAuth({ issuer, stateFile, adminToken }) {
   const db = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, 'utf8')) : { issuer: base.href, clients: {}, tokens: {}, approvedClients: {} };
   if (db.issuer !== base.href) throw new Error('OAuth issuer changed; configure a separate state file');
   db.approvedClients ||= {};
-  for (const grant of Object.values(db.tokens)) if (grant.expires >= now() && Object.hasOwn(db.clients, grant.clientId)) db.approvedClients[grant.clientId] ||= now();
+  for (const grant of Object.values(db.tokens)) if (grant.expires > now() && Object.hasOwn(db.clients, grant.clientId)) db.approvedClients[grant.clientId] ||= now();
   const save = () => {
     const tmp = stateFile + '.' + random() + '.tmp';
     writeFileSync(tmp, JSON.stringify(db), { mode: 0o600 });
@@ -40,8 +40,8 @@ export function createOAuth({ issuer, stateFile, adminToken }) {
   // Pending approvals/codes deliberately expire on restart. Existing grants persist.
   const pending = new Map(), codes = new Map();
   const clean = () => {
-    for (const m of [pending, codes]) for (const [key, value] of m) if (value.expires < now()) m.delete(key);
-    for (const [key, value] of Object.entries(db.tokens)) if (value.expires < now()) delete db.tokens[key];
+    for (const m of [pending, codes]) for (const [key, value] of m) if (value.expires <= now()) m.delete(key);
+    for (const [key, value] of Object.entries(db.tokens)) if (value.expires <= now()) delete db.tokens[key];
   };
   const assertResource = value => { if (value && value.href !== resource) throw new InvalidGrantError('Wrong resource'); };
   const assertScopes = scopes => { if (scopes?.some(s => s !== scope)) throw new InvalidScopeError('Only room scope is supported'); };
@@ -55,7 +55,7 @@ export function createOAuth({ issuer, stateFile, adminToken }) {
   };
   const getCode = (client, code) => {
     const row = codes.get(hash(code));
-    if (!row || row.clientId !== client.client_id || row.expires < now()) throw new InvalidGrantError('Invalid or expired authorization code');
+    if (!row || row.clientId !== client.client_id || row.expires <= now()) throw new InvalidGrantError('Invalid or expired authorization code');
     return row;
   };
   const provider = {
@@ -92,13 +92,13 @@ export function createOAuth({ issuer, stateFile, adminToken }) {
     exchangeRefreshToken: async (client, token, scopes, requestedResource) => {
       assertResource(requestedResource); assertScopes(scopes);
       const row = db.tokens[hash(token)];
-      if (!row || row.kind !== 'refresh' || row.clientId !== client.client_id || row.expires < now()) throw new InvalidGrantError('Invalid refresh token');
+      if (!row || row.kind !== 'refresh' || row.clientId !== client.client_id || row.expires <= now()) throw new InvalidGrantError('Invalid refresh token');
       delete db.tokens[hash(token)];
       return issue(client.client_id);
     },
     verifyAccessToken: async token => {
       const row = db.tokens[hash(token)];
-      if (!row || row.kind !== 'access' || row.expires < now() || row.resource !== resource) throw new InvalidTokenError('Invalid access token');
+      if (!row || row.kind !== 'access' || row.expires <= now() || row.resource !== resource) throw new InvalidTokenError('Invalid access token');
       return { token, clientId: row.clientId, scopes: row.scopes, expiresAt: row.expires, resource: new URL(resource) };
     },
     revokeToken: async (client, request) => {
@@ -113,7 +113,7 @@ export function createOAuth({ issuer, stateFile, adminToken }) {
   router.get('/oauth/approval/:id', (req, res) => {
     const row = pending.get(req.params.id);
     res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'" });
-    if (!row || row.expires < now()) return res.status(410).send('授权已过期，请从 ChatGPT 重新连接。');
+    if (!row || row.expires <= now()) return res.status(410).send('授权已过期，请从 ChatGPT 重新连接。');
     if (row.approved) {
       pending.delete(req.params.id);
       const code = random(); codes.set(hash(code), { ...row, expires: now() + 300 });
@@ -129,7 +129,7 @@ export function createOAuth({ issuer, stateFile, adminToken }) {
   router.post('/oauth/local-approve/:id', (req, res) => {
     if (req.headers.origin || !equal(req.headers.authorization || '', 'Bearer ' + adminToken)) return res.sendStatus(401);
     const row = pending.get(req.params.id);
-    if (!row || row.expires < now()) return res.sendStatus(410);
+    if (!row || row.expires <= now()) return res.sendStatus(410);
     if (!Object.hasOwn(db.clients, row.clientId)) return res.sendStatus(410);
     row.approved = true;
     db.approvedClients[row.clientId] = now(); save();

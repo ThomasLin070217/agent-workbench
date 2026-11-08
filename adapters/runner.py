@@ -23,7 +23,7 @@ def execute(argv, timeout, prompt=None):
         except subprocess.TimeoutExpired:
             os.killpg(child.pid, signal.SIGKILL)
             child.wait()
-            raise RuntimeError(f'{argv[0]} timed out after {timeout:g}s')
+            raise TimeoutError(f'{argv[0]} timed out after {timeout:g}s')
         if child.returncode:
             # Avoid relaying credential-bearing diagnostics from harnesses.
             raise RuntimeError(f'{argv[0]} failed (exit {child.returncode}); check CLI login, permissions and sandbox restrictions')
@@ -51,7 +51,11 @@ def main():
                 raise RuntimeError('Model answer exceeds 2 MiB')
             reply = answer.read_text() if answer.exists() else ''
     elif kind == 'claude':
-        reply = execute(['claude', '-p', '--output-format', 'text'], timeout, prompt)
+        if data.get('room_id') and data.get('member_id'):
+            from native_runner import run
+            reply = run('claude', data)
+        else:
+            reply = execute(['claude', '-p', '--output-format', 'text'], timeout, prompt)
     elif kind == 'deepseek-harness':
         # Some headless versions do not load the user's credential file.
         # Preserve explicit keys; accept a simple YAML scalar as a fallback.
@@ -90,8 +94,15 @@ def main():
 
 
 if __name__ == '__main__':
+    from native_runner import Busy
     try:
         main()
+    except (TimeoutError, subprocess.TimeoutExpired) as error:
+        print(f'Adapter timeout: {error}', file=sys.stderr)
+        sys.exit(124)
+    except Busy as error:
+        print(str(error), file=sys.stderr)
+        sys.exit(75)
     except Exception as error:
         print(f'Adapter failed: {error}', file=sys.stderr)
         sys.exit(1)

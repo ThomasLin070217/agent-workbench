@@ -141,7 +141,10 @@ def run(kind, data):
                             if len(values) == 1 and values[0] not in ('null', '~', '|', '>'):
                                 env['DEEPSEEK_API_KEY'] = values[0]
                 child = subprocess.Popen(command(kind, record['native_session_id']), stdin=source,
-                    stdout=subprocess.PIPE, stderr=errors, cwd=workspace, env=env, start_new_session=True)
+                    stdout=subprocess.PIPE, stderr=errors, cwd=workspace, env=env, start_new_session=True,
+                    # Keep the session locked while the harness is alive, even if
+                    # this supervising adapter is killed without running cleanup.
+                    pass_fds=(lock.fileno(),))
                 start = time.monotonic()
                 buffer = b''
                 total = 0
@@ -149,7 +152,7 @@ def run(kind, data):
                     selector.register(child.stdout, selectors.EVENT_READ)
                     while selector.get_map():
                         if time.monotonic() - start > timeout:
-                            raise RuntimeError('Native harness timed out; session ID retained for recovery')
+                            raise TimeoutError('Native harness timed out; session ID retained for recovery')
                         for ready, _ in selector.select(.2):
                             chunk = os.read(ready.fileobj.fileno(), 65536)
                             if not chunk:
@@ -185,7 +188,10 @@ def run(kind, data):
             record.update(status='completed', reply=reply)
             save()
             return reply
-        except BaseException:
+        except BaseException as error:
+            record['failure_kind'] = 'timeout' if isinstance(error, (TimeoutError, subprocess.TimeoutExpired)) else 'native_error'
+            record['exit_code'] = child.poll() if child is not None else None
+            record['phase'] = 'session_started' if record.get('native_session_id') else 'before_session'
             if child is not None and child.poll() is None:
                 os.killpg(child.pid, signal.SIGKILL)
                 child.wait()
@@ -204,6 +210,9 @@ if __name__ == '__main__':
     signal.signal(signal.SIGTERM, interrupted)
     try:
         print(run(sys.argv[1], json.load(sys.stdin)))
+    except (TimeoutError, subprocess.TimeoutExpired) as error:
+        print(f'Native adapter timeout: {error}', file=sys.stderr)
+        sys.exit(124)
     except Busy as error:
         print(str(error), file=sys.stderr)
         sys.exit(75)
