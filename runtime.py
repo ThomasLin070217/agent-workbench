@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import re
 import shutil
+import secrets
+import stat
 import signal
 import socket
 import subprocess
@@ -75,8 +77,15 @@ def free_port(port):
             raise RuntimeError(f'Port {port} is occupied or unavailable; refusing to adopt or stop its owner: {error}') from error
 
 
+def child_env(name):
+    result = dict(ENV)
+    if name != 'mcp':
+        result.pop('MCP_AUTH_TOKEN', None)
+    return result
+
+
 def run(data, *args):
-    p = subprocess.run(CLI + list(args), cwd=data['cwd'], env=ENV, capture_output=True, text=True, timeout=30)
+    p = subprocess.run(CLI + list(args), cwd=data['cwd'], env=child_env('cli'), capture_output=True, text=True, timeout=30)
     if p.returncode:
         # CLI errors may contain invite tokens: do not echo argv or raw stderr.
         raise RuntimeError(f'SharedNet {args[0]} failed (exit {p.returncode}); no new Room will be created on retry')
@@ -87,7 +96,7 @@ def start_process(data, name, argv):
     if alive(data['processes'].get(name)):
         return
     with (ROOT / f'{name}.log').open('ab') as log:
-        p = subprocess.Popen(argv, cwd=data['cwd'], env=ENV, stdin=subprocess.DEVNULL,
+        p = subprocess.Popen(argv, cwd=data['cwd'], env=child_env(name), stdin=subprocess.DEVNULL,
                              stdout=log, stderr=log, start_new_session=True)
     try:
         record = {'pid': p.pid, 'identity': identity(p.pid)}
@@ -118,8 +127,36 @@ def wait_for(check, label):
 
 
 def json_get(url):
-    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url, timeout=2) as response:
+    request = urllib.request.Request(url)
+    if url == f"http://127.0.0.1:{ENV.get('MCP_PORT', '3002')}/health" and ENV.get('MCP_AUTH_TOKEN'):
+        request.add_header('Authorization', 'Bearer ' + ENV['MCP_AUTH_TOKEN'])
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=2) as response:
         return json.load(response)
+
+
+def load_mcp_token():
+    """Keep a restart-stable local credential outside the checkout and Room state."""
+    token = ENV.get('MCP_AUTH_TOKEN')
+    if not token:
+        path = Path(ENV.get('MCP_AUTH_TOKEN_FILE', str(Path.home() / '.config/agent-workbench/mcp.token'))).expanduser()
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        try:
+            fd = os.open(path, flags, 0o600)
+        except FileExistsError:
+            pass
+        else:
+            with os.fdopen(fd, 'w') as out:
+                out.write(secrets.token_urlsafe(48) + '\n')
+                out.flush()
+                os.fsync(out.fileno())
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise RuntimeError('MCP token file must be owned by this user, regular, and mode 0600')
+        token = path.read_text().strip()
+    if len(token.encode()) < 32 or any(c.isspace() for c in token):
+        raise RuntimeError('MCP token must contain at least 32 bytes and no whitespace')
+    ENV['MCP_AUTH_TOKEN'] = token
 
 
 def configure_env(data):
@@ -159,6 +196,8 @@ def load_local_env(data):
 def start(data, mode):
     if not Path(BIN).is_file():
         raise RuntimeError('Set SHAREDNET_BIN to sharednet.js, or install sharednet on PATH')
+    if mode == 'web':
+        load_mcp_token()
     port = int(ENV.get('PORT', '3001'))
     mcp_port = int(ENV.get('MCP_PORT', '3002'))
     if not all(0 < p < 65536 for p in (port, mcp_port)) or port == mcp_port:
@@ -181,12 +220,7 @@ def start(data, mode):
     if data and data['config'] != config and any(alive(r) for r in data['processes'].values()):
         raise RuntimeError('Configuration changed. Run ./stop.sh before changing a managed instance.')
     if data and not alive(data['processes'].get('local')):
-        stop_all(data)
-        # Only this manager's generation; legacy .state/xdg is never touched.
-        old = Path(data['cwd'])
-        if old.parent == ROOT and old.name.startswith('generation-'):
-            shutil.rmtree(old, ignore_errors=True)
-        data = None
+        raise RuntimeError('The original SharedNet Room is unavailable (local server stores it in memory). Refusing to delete its records or silently create a replacement Room; explicit recovery is required.')
     if not data:
         free_port(port)
         if mode == 'web':
@@ -238,7 +272,7 @@ def start(data, mode):
         if config['ngrok']:
             if not alive(data['processes'].get('ngrok')):
                 free_port(4040)
-            start_process(data, 'ngrok', [ENV.get('NGROK_BIN', shutil.which('ngrok') or 'ngrok'), 'http', str(mcp_port)])
+            start_process(data, 'ngrok', [ENV.get('NGROK_BIN', shutil.which('ngrok') or 'ngrok'), 'http', str(mcp_port), '--inspect=false'])
             def tunnel():
                 if not alive(data['processes'].get('ngrok')):
                     return None

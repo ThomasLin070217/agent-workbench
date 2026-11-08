@@ -83,7 +83,7 @@ class Integration(unittest.TestCase):
     def test_real_sharednet_mcp_lifecycle(self):
         with tempfile.TemporaryDirectory(prefix='my-agents-integration-') as tmp:
             sp, mp = port(), port()
-            with patch.dict(os.environ, MY_AGENTS_STATE=tmp, PORT=str(sp), MCP_PORT=str(mp), START_NGROK='0', WORKERS='codex,claude'):
+            with patch.dict(os.environ, MY_AGENTS_STATE=tmp, PORT=str(sp), MCP_PORT=str(mp), START_NGROK='0', MCP_AUTH_TOKEN='integration-only-token-0123456789abcdef', WORKERS='codex,claude'):
                 spec = importlib.util.spec_from_file_location('runtime_test', PROJECT / 'runtime.py')
                 runtime = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(runtime)
@@ -100,7 +100,7 @@ class Integration(unittest.TestCase):
                 return f'test-owned-{pid}' if p and p.poll() is None else ''
             def rpc(method, params=None, extra=None):
                 body = {'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params or {}}
-                headers = {'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream', **(extra or {})}
+                headers = {'Authorization': 'Bearer integration-only-token-0123456789abcdef', 'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream', **(extra or {})}
                 req = urllib.request.Request(f'http://127.0.0.1:{mp}/mcp', data=json.dumps(body).encode(), headers=headers)
                 with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=10) as response:
                     self.assertNotIn('mcp-session-id', response.headers)
@@ -151,19 +151,20 @@ class Integration(unittest.TestCase):
                     env_file.write_text(original.replace('SHAREDNET_API_KEY=', 'SHAREDNET_API_KEY=wrong'))
                     with self.assertRaises(RuntimeError): runtime.load_local_env(data)
                     env_file.write_text(original)
-                    # Local memory lost -> stop ONLY tracked dependents, fresh generation.
+                    # Lost in-memory Room must never silently become a different Room.
                     old_cwd = data['cwd']
                     runtime.stop_one(data, 'local')
-                    data = runtime.start(data, 'web')
-                    self.assertNotEqual(data['rid'], first['rid'])
-                    self.assertFalse(Path(old_cwd).exists())
+                    with self.assertRaisesRegex(RuntimeError, 'Refusing to delete'):
+                        runtime.start(data, 'web')
+                    self.assertEqual(data['rid'], first['rid'])
+                    self.assertTrue(Path(old_cwd).exists())
                     runtime.stop_all(data)
                     # Port occupied by another listener is never adopted.
                     with socket.socket() as occupied:
                         occupied.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                         occupied.bind(('127.0.0.1', sp)); occupied.listen()
                         with self.assertRaisesRegex(RuntimeError, 'occupied'):
-                            runtime.start(data, 'web')
+                            runtime.start(None, 'web')
                 finally:
                     for p in reversed(list(children.values())):
                         if p.poll() is None:

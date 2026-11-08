@@ -23,7 +23,7 @@ Requires macOS for the current desktop bridge, Python 3.10+, Node 22.18+, a comp
 5. Open http://127.0.0.1:3003.
 6. To enable local DeepSeek desktop selection, launch its desktop app once and run `python3 install-desktop-bridge.py`. The installer backs up and updates the Desktop profile's plugin patch.
 
-The example disables the public tunnel. The current MCP endpoint has no caller authentication; do not expose it publicly as a production deployment. ChatGPT access needs a separately configured and secured reachable endpoint.
+The example disables the public tunnel. MCP requests require authentication. For ChatGPT, configure a fixed HTTPS origin with `MCP_PUBLIC_URL` and create an OAuth connection; see `mcp-server/README.md`. Local admin credentials and durable OAuth grants are kept outside the checkout in private files.
 
 `./stop.sh` stops processes owned by the runtime manager. The separately launched viewer has a separate lifecycle. SharedNet's current local server is in-memory; its history does not survive a local-server restart.
 

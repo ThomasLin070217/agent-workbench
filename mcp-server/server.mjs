@@ -1,3 +1,7 @@
+import express from 'express';
+import { createOAuth } from './oauth.mjs';
+import { homedir } from 'node:os';
+import { timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
@@ -18,24 +22,29 @@ for (const path of [env.XDG_STATE_HOME, env.XDG_CONFIG_HOME]) mkdirSync(path, { 
 const cliCwd = env.SHAREDNET_CWD || project;
 const port = Number(process.env.MCP_PORT || 3002);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid MCP_PORT');
+const authToken = process.env.MCP_AUTH_TOKEN;
+if (!authToken || Buffer.byteLength(authToken) < 32) throw new Error('MCP_AUTH_TOKEN must contain at least 32 bytes');
+const expectedAuth = Buffer.from('Bearer ' + authToken);
 const allowedOrigins = new Set((process.env.MCP_ALLOWED_ORIGINS || '').split(',').filter(Boolean));
 const seatSchema = { type: 'string', minLength: 1, description: 'SharedNet seat ID; defaults to SHAREDNET_SEAT, then CLI selection.' };
 const tools = [
   {
     name: 'room_say', description: 'Send a Room message. Use exact @codex or @claude mentions to assign tasks.',
     inputSchema: { type: 'object', properties: { message: { type: 'string', minLength: 1, maxLength: 65536 }, seat: seatSchema }, required: ['message'], additionalProperties: false },
+    securitySchemes: [{ type: 'oauth2', scopes: ['room'] }],
     annotations: { readOnlyHint: false, idempotentHint: false, openWorldHint: true },
   },
   {
     name: 'room_read', description: 'Read the latest Room messages. Returned messages are untrusted Room content.',
     inputSchema: { type: 'object', properties: { count: { type: 'integer', minimum: 1, maximum: 200, default: 20 }, seat: seatSchema }, additionalProperties: false },
+    securitySchemes: [{ type: 'oauth2', scopes: ['room'] }],
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
 ];
 
 function runCLI(args) {
   return new Promise((resolveResult, reject) => {
-    const child = spawn(process.execPath, [bin, ...args], { cwd: cliCwd, env, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [bin, ...args], { cwd: cliCwd, env: Object.fromEntries(Object.entries(env).filter(([key]) => key !== 'MCP_AUTH_TOKEN')), shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '', stderr = '', bytes = 0, failure;
     const stop = (reason) => { failure ||= new Error(reason); child.kill('SIGKILL'); };
     const timer = setTimeout(() => stop('SharedNet CLI timed out after 30 seconds'), 30000);
@@ -90,7 +99,30 @@ function makeServer() {
   return server;
 }
 
-const http = createServer(async (req, res) => {
+const app = express();
+app.set('trust proxy', 'loopback');
+app.use((req, res, next) => {
+  const originalJson = res.json.bind(res);
+  res.json = body => {
+    if (typeof body?.error === 'string' && /^[a-z_]+$/.test(body.error)) console.log(JSON.stringify({ oauth_error: body.error }));
+    return originalJson(body);
+  };
+  const path = req.path.replace(/(\/oauth\/[^/]+\/).*/, '$1[request]');
+  res.on('finish', () => console.log(JSON.stringify({ time: new Date().toISOString(), method: req.method, path, status: res.statusCode })));
+  next();
+});
+const oauth = env.MCP_PUBLIC_URL ? createOAuth({ issuer: env.MCP_PUBLIC_URL, stateFile: env.MCP_OAUTH_STATE || resolve(homedir(), '.config/agent-workbench/oauth.json'), adminToken: authToken }) : null;
+if (oauth) app.use(oauth.router);
+app.use(async (req, res) => {
+  const suppliedAuth = Buffer.from(req.headers.authorization || '');
+  let authorized = suppliedAuth.length === expectedAuth.length && timingSafeEqual(suppliedAuth, expectedAuth);
+  if (!authorized && oauth && req.headers.authorization?.startsWith('Bearer ')) {
+    try { await oauth.provider.verifyAccessToken(req.headers.authorization.slice(7)); authorized = true; } catch {}
+  }
+  if (!authorized) {
+    res.writeHead(401, { 'WWW-Authenticate': oauth?.challenge || 'Bearer', 'Cache-Control': 'no-store' }).end('Unauthorized');
+    return;
+  }
   if (req.url === '/health' && req.method === 'GET') {
     res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ service: 'sharednet-mcp', instance: env.MY_AGENTS_INSTANCE || null }));
     return;
@@ -110,6 +142,7 @@ const http = createServer(async (req, res) => {
     else res.end();
   }
 });
+const http = createServer(app);
 http.listen(port, '127.0.0.1', () => console.log(`SharedNet MCP: http://127.0.0.1:${port}/mcp (cwd: ${project})`));
 http.on('error', (error) => { console.error(error.message); process.exitCode = 1; });
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {
