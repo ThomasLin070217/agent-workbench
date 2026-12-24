@@ -287,6 +287,22 @@ def start(data, mode):
     return data
 
 
+def reload_mcp(data):
+    if not data or data['config']['mode'] != 'web' or not alive(data['processes'].get('local')):
+        raise RuntimeError('A running managed web Room is required to reload MCP')
+    load_mcp_token()
+    configure_env(data)
+    if not load_local_env(data):
+        raise RuntimeError('SharedNet credentials are unavailable; MCP was not stopped')
+    ENV['SHAREDNET_SEAT'] = data['seats']['brain']
+    port = data['config']['mcp_port']
+    stop_one(data, 'mcp')
+    free_port(port)
+    start_process(data, 'mcp', ['node', str(PROJECT / 'mcp-server/server.mjs')])
+    wait_for(lambda: json_get(f'http://127.0.0.1:{port}/health').get('instance') == data['instance'], 'MCP')
+    print('Reloaded the managed MCP process.')
+
+
 def main():
     with (ROOT / 'runtime.lock').open('a') as lock:
         try:
@@ -300,6 +316,8 @@ def main():
             if data:
                 stop_all(data)
             print('Stopped managed processes only; legacy/untracked processes were not touched.')
+        elif sys.argv[1] == 'reload-mcp':
+            reload_mcp(data)
         else:
             start(data, sys.argv[2])
 

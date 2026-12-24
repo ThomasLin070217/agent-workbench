@@ -1,0 +1,27 @@
+# COMP2501 Tutorial 1 gateway; secrets live in ~/.dsh/.credentials.yaml refs.
+- id: llm-pi-ai
+  config:
+    providers:
+      comp2501-minimax:
+        displayName: COMP2501 MiniMax
+        apiKeyEnv: COMP2501_MINIMAX_API_KEY
+        api: anthropic-messages
+        # Loopback transport preserves JSON semantics across the HTTP gateway.
+        baseURL: http://127.0.0.1:18761
+        retryPolicy:
+          mode: normal
+          maxRetries: 1
+        models:
+          - id: MiniMax-M3.1-Flash
+            contextWindow: 1000000
+            maxTokens: 16384
+- id: agent-default-model
+  config:
+    provider: comp2501-minimax
+    model: MiniMax-M3.1-Flash
+- id: compaction-basic
+  config:
+    modelPolicies:
+      - provider: comp2501-minimax
+        model: MiniMax-M3.1-Flash
+        retainTokens: 500000

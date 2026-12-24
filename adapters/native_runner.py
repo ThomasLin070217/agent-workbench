@@ -238,7 +238,12 @@ if __name__ == '__main__':
         raise RuntimeError('Native adapter interrupted; inspect saved session before retrying')
     signal.signal(signal.SIGTERM, interrupted)
     try:
-        print(run(sys.argv[1], json.load(sys.stdin)))
+        kind, data = sys.argv[1], json.load(sys.stdin)
+        receipt = None
+        if kind == 'codex':
+            from codex_dispatch import accept
+            receipt = accept(data)
+        print(receipt if receipt is not None else run(kind, data))
     except (TimeoutError, subprocess.TimeoutExpired) as error:
         print(f'Native adapter timeout: {error}', file=sys.stderr)
         sys.exit(124)

@@ -52,6 +52,61 @@ test('60 concurrent authenticated reads remain isolated and succeed',async()=>{
   }assert.equal(f.count(),60);
  }finally{await f.close();}
 });
+
+test('desktop project targets are validated and bound to the dispatch receipt', async () => {
+ const f = await fixture();
+ try {
+  writeFileSync(join(f.dir, 'runtime.json'), JSON.stringify({
+   instance: 'test-instance', rid: 'test-room', seats: {brain: 'i_TestBrain', codex: 'i_TestCodex'},
+  }));
+  const args = {message: '@codex TASK-PROJECT test placement', request_id: 'placement-request-01', executor: 'desktop', project_id: null};
+  for (const change of [{executor: 'headless'}, {project_id: ''}, {project_id: {}}, {project_id: 4}, {project_id: 'a/b'}, {message: 'ordinary chat'}]) {
+   assert.equal((await f.rpc('room_say', {...args, ...change})).data.result.isError, true);
+  }
+  assert.equal(f.count(), 0);
+  assert.ok(!(await f.rpc('room_say', args)).data.result.isError);
+  assert.ok(!(await f.rpc('room_say', args)).data.result.isError);
+  const omitted = {...args}; delete omitted.project_id;
+  assert.equal((await f.rpc('room_say', omitted)).data.result.isError, true);
+  assert.equal((await f.rpc('room_say', {...args, project_id: 'local-one'})).data.result.isError, true);
+  assert.equal(f.count(), 1);
+  const {DatabaseSync} = require('node:sqlite');
+  const db = new DatabaseSync(join(f.dir, 'delivery.sqlite3'));
+  assert.equal(db.prepare('SELECT project_target FROM delivery').get().project_target, 'null');
+  db.close();
+ } finally { await f.close(); }
+});
+
+test('continuation validates UUIDs and keeps retries on the selected conversation', async () => {
+ const f = await fixture();
+ try {
+  writeFileSync(join(f.dir, 'runtime.json'), JSON.stringify({
+   instance: 'test-instance', rid: 'test-room', seats: {brain: 'i_TestBrain', codex: 'i_TestCodex'},
+  }));
+  const thread = '11111111-AAAA-4111-8111-111111111111';
+  const args = {message: '@codex TASK-CONTINUE test continuation', request_id: 'continuation-request-01', executor: 'desktop', thread_id: thread};
+  for (const change of [{thread_id: 'current'}, {thread_id: ''}, {thread_id: {}}, {thread_id: 4},
+    {executor: 'headless'}, {project_id: null}, {message: 'ordinary message'}]) {
+   assert.equal((await f.rpc('room_say', {...args, ...change})).data.result.isError, true);
+  }
+  assert.equal(f.count(), 0);
+  assert.ok(!(await f.rpc('room_say', args)).data.result.isError);
+  assert.ok(!(await f.rpc('room_say', {...args, thread_id: thread.toLowerCase()})).data.result.isError);
+  await f.stop(); await f.start();
+  assert.ok(!(await f.rpc('room_say', args)).data.result.isError);
+  for (const thread_id of [null, '22222222-2222-4222-8222-222222222222']) {
+   assert.equal((await f.rpc('room_say', {...args, thread_id})).data.result.isError, true);
+  }
+  const omitted = {...args}; delete omitted.thread_id;
+  assert.equal((await f.rpc('room_say', omitted)).data.result.isError, true);
+  assert.equal(f.count(), 1);
+  const status = JSON.parse((await f.rpc('task_status', {task_id: 'TASK-CONTINUE', request_id: args.request_id})).data.result.content[0].text);
+  assert.equal(status.thread_id, thread.toLowerCase());
+  assert.equal(status.conversation_mode, 'continue');
+  assert.ok(!(await f.rpc('room_say', {...args, request_id: 'continuation-new-01', thread_id: null, executor: 'headless'})).data.result.isError);
+  assert.equal(f.count(), 2);
+ } finally { await f.close(); }
+});
 test('MCP process restarts accept stale session headers without duplicating reads',async()=>{
  const f=await fixture();try{
   for(let i=0;i<3;i++){
@@ -143,6 +198,9 @@ test('authenticated task status reports current turns, rejects cross-Room record
   const save = (value, name = 'a') => writeFileSync(join(sessions, name.repeat(64) + '.json'), JSON.stringify(value));
   save({...record, room_id: 'another-room'}, 'b');
   assert.equal((await query()).status, 'unknown');
+  save(record);
+  assert.equal((await query()).status, 'starting');
+  record.task_runs[args.task_id].last_event_at = now;
   save(record);
   assert.equal((await query()).status, 'running');
   assert.equal((await query()).reply, undefined);

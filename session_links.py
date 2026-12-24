@@ -43,8 +43,13 @@ def list_sessions(roots, dsh_url='', dsh_bridge=False):
                     continue
                 seen.add(identity)
                 busy = record.get('status') in ('starting', 'running')
+                if record.get('schema') == 'sharednet-codex-v1':
+                    busy = (record.get('status') not in ('completed', 'failed', 'cancelled', 'blocked')
+                            or not record.get('turn_id') or record.get('bridge_status') == 'connected')
                 href = 'codex://threads/' + sid if agent == 'codex' else ('dsh://open' if dsh_bridge else None)
-                reason = 'Agent 正在执行，结束后再打开继续聊' if busy else (None if href else 'DeepSeek 桌面客户端需要先启用会话接续插件')
+                reason = '原生回合未确认结束，暂不开放接续' if busy else (None if href else 'DeepSeek 桌面客户端需要先启用会话接续插件')
+                if record.get('schema') == 'sharednet-codex-v1' and not record.get('desktop_store_matches_default'):
+                    href, reason = None, '该会话使用独立的 Codex 存储目录'
                 items.append({
                     'key': agent + ':' + sid, 'agent': agent, 'session_id': sid,
                     'tasks': [str(t) for t in record.get('tasks', [])] if isinstance(record.get('tasks', []), list) else [], 'workspace': record.get('workspace', ''),

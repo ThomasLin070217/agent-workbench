@@ -86,3 +86,84 @@ Harness 存活期间仍阻止另一个任务同时进入该会话；退出后可
 
 执行轮次成功返回后沿用 SharedNet 的 Room 回报路径，并在回报前标注任务编号与待复核状态。
 聊天主动推送需要另行接入 MCP Events 和订阅。直接在桌面手工开始的轮次不经过此执行器。
+
+## Codex 派单与接续
+
+在绑定 brain 席位的 MCP 中，`room_say` 用 `@codex TASK-…` 派单。每条消息只含一个不同的任务 ID，并附固定的 `request_id`。同一请求重试时复用原内容和编号。Room 收据只证明消息送达。桥接器用 Room 席位、消息和本地投递记录校验派单，每次派单建立一条独立的 Codex 原生线程。
+
+- `task_status({task_id, request_id?})` 返回 Room 序号、工作目录、线程与 turn ID，以及带来源和时间的状态。若同一任务 ID 关联多次派单，请指定请求 ID。结果从该 turn 持久化，查询无需依赖 Room 的结果消息。
+- `task_cancel({task_id, request_id})` 写入取消意图。已经开始的任务由执行器调用 `turn/interrupt`，以原生终态区分取消与抢先完成。若原生执行失联，查询可能保留 `unknown`。
+- `delivered` 表示有 Room 收据，`queued` 和 `starting` 表示桥接器已接手，`accepted` 表示已有原生 turn ID。原生进度事件才会进入 `running`。桥接记录的 `updated_at` 可以因心跳更新，`last_event_at` 和 `evidence_source` 记录最近的状态证据。
+- 终态的 `desktop_url` 指向同一条本地聊天。macOS 可用 `open 'codex://threads/<native_session_id>'` 打开；任务标题是 `TASK-…`。使用其他 `CODEX_HOME` 的线程不生成当前桌面端入口。现有桌面端测试只证明完成后的原生历史可读及接口续接，运行中的桌面进度仍不同步。
+- 回滚入口是设置 `MCP_TRACKED_CODEX=0` 并仅重载 MCP，已启动的独立任务继续运行。维护时从项目目录执行 `set -a; source ./agents.env; set +a; python3 runtime.py reload-mcp`。该命令保留 Room、serve 和隧道，仅重启原管理实例的 MCP 进程。
+
+### 在 Codex 项目侧栏运行
+
+本机 ChatGPT 派单入口默认在 Codex 桌面运行。普通派单可省略 `executor`。
+
+```json
+{"message":"@codex TASK-EXAMPLE 请检查当前项目的测试。","request_id":"dispatch-example-01"}
+```
+
+桌面端会在工作目录对应的项目里运行原生聊天。可以在任务运行时打开
+`task_status` 返回的链接，完成后在同一个聊天继续。单次需要后台运行时，
+传 `executor: "headless"`。其它实例可设置 `MCP_CODEX_EXECUTOR=desktop`
+启用此默认值。
+
+桌面路径已针对本机桌面 build 25679 验证。派单会保存并核对只读、
+禁网及禁止审批的线程权限。桌面版本或持久化权限不匹配时停止派单。
+任务还在队列时可从 MCP 取消。任务一旦由桌面接管，若返回
+`cancel_requires_desktop`，在原聊天点停止，再用 `task_status` 核对终态。
+
+### 指定桌面对话的项目归属
+
+先调用 `codex_projects({})`，从返回的本地项目中选择 `project_id`。
+这里的 ID 对应 Codex 桌面侧栏的本地项目。指定项目的派单示例如下。
+
+```json
+{"message":"@codex TASK-PLACEMENT 请检查当前项目的测试。","request_id":"placement-example-01","executor":"desktop","project_id":"从 codex_projects 返回值复制的 ID"}
+```
+
+放到 Ungrouped 时显式传 JSON `null`。
+
+```json
+{"message":"@codex TASK-UNGROUPED 请检查当前项目的测试。","request_id":"placement-example-02","executor":"desktop","project_id":null}
+```
+
+省略 `project_id` 时沿用按工作目录分组的行为。此参数仅适用于跟踪中的
+桌面 Codex 派单。重试必须保持相同的参数，包括原先省略、`null` 或具体 ID。
+投递记录升级会保留历史请求的默认行为。
+
+本机版本需要先在目标聊天执行一轮 READY 登记，使其进入侧栏，随后创建
+独立的归属设置聊天，通过桌面自带的 `move_thread_to_project` 工具调整侧栏。
+设置聊天使用 `on-request`，审批由桌面正常处理。目标任务聊天使用 `never`。
+桥接器核对归属和目标线程权限后，才将任务正文入队。此流程会多用两轮
+简短模型调用，设置聊天保留供检查。
+`task_status` 中的 `project_assignment_status` 表示设置进度，正式任务的
+`turn_id` 与归属设置轮次分别记录。设置失败或五分钟内未确认时，任务正文
+保持未启动状态，可通过 `project_assignment_url` 检查设置对话，
+`desktop_url` 则指向正式任务聊天。
+
+### 指定新建或续接对话
+
+`room_say` 的 `thread_id` 可选。省略或传 `null` 时创建新对话，填本地 Codex
+对话的 UUID 时，将消息追加到该对话的原生队列。接着当前对话时填写当前
+Codex 对话的 ID，续接其他对话时填写对应 ID。ID 可从此前派单的
+`task_status.native_session_id` 或 `codex://threads/<id>` 链接取得。
+
+```json
+{"message":"@codex TASK-CONTINUE 请基于此前的方案继续。","request_id":"continue-example-01","executor":"desktop","thread_id":"11111111-1111-4111-8111-111111111111"}
+```
+
+示例 UUID 需替换成实际目标 ID。每条新消息使用新的 `request_id`，重试同一
+条消息时复用原 ID、正文及目标。重试更换目标会返回错误。`thread_id: null`
+与省略参数均表示新建，二者在重试时等价。UUID 大小写会统一为小写。
+
+续接使用目标对话已有的历史、项目归属、目录、标题和权限设置。忙碌时按
+原生队列等待，状态中的 `turn_id` 只关联本次派单的消息。取消操作只针对
+本次派单的队列项，桌面已经接管时仍使用原有的桌面停止流程。
+已归档的目标会先恢复，再将消息入队。目标不存在或不可访问时返回阻塞状态。
+
+已有对话续接使用 `executor: "desktop"`。`project_id` 用于新建对话，
+与非空 `thread_id` 同时提供时返回错误。`task_status` 的 `conversation_mode`
+区分 `new` 和 `continue`，续接时 `thread_id` 与 `native_session_id` 指向同一目标。

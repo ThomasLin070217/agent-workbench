@@ -15,7 +15,7 @@ from session_links import list_sessions
 
 PROJECT = Path(__file__).resolve().parent
 MANIFEST = Path(os.environ.get('VIEWER_MANIFEST', PROJECT / '.state/managed/runtime.json'))
-CLI_BIN = os.environ.get('SHAREDNET_BIN', str(PROJECT.parent / 'sharednet-client/packages/cli/bin/sharednet.js'))
+CLI_BIN = os.environ.get('SHAREDNET_BIN')
 PORT = int(os.environ.get('VIEWER_PORT', '3003'))
 STATE = Path(os.environ.get('VIEWER_STATE', PROJECT / '.state/viewer'))
 SESSION_ROOTS = os.environ.get('NATIVE_SESSION_STATE', str(PROJECT / '.state/native-sessions')).split(os.pathsep)
@@ -35,7 +35,8 @@ def runtime():
 
 def cli(*args):
     data, gen, env = runtime()
-    r = subprocess.run(['node', CLI_BIN, *args, '--as', data['seats']['brain']],
+    bin_path = CLI_BIN or data.get('config', {}).get('bin') or str(PROJECT.parent / 'sharednet-client/packages/cli/bin/sharednet.js')
+    r = subprocess.run(['node', bin_path, *args, '--as', data['seats']['brain']],
         cwd=gen, env=env, capture_output=True, text=True, timeout=30)
     if r.returncode:
         raise RuntimeError('SharedNet 暂时不可用，请检查 Room 服务后刷新')
